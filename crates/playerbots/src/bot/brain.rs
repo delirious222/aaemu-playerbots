@@ -32,6 +32,7 @@ use smallvec::SmallVec;
 
 use super::cmd::{BotCmd, GoalArgs, GoalChoice, GoalKind, GoalMask, PairKind, PairOrder};
 use super::combat::Combat;
+use super::central;
 use super::ctx::Ctx;
 use super::director::{self, Ask, AskRequest, Decided, Director, Situation, Trigger, What};
 use super::goals::social::{self, ChatEvent, Social};
@@ -1234,6 +1235,9 @@ impl Brain {
         if let Some(guild) = self.guild_work_context(ctx) {
             situation.push_str(&guild);
             situation.push('\n');
+        }
+        if ctx.cfg.llm.director_needs {
+            situation.push_str(&central::text(ctx, &recent));
         }
         if scored.iter().any(|&(goal, _)| goal == GoalKind::Fish) {
             use std::fmt::Write;
