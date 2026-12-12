@@ -25,6 +25,7 @@ pub mod central;
 pub mod cmd;
 pub mod combat;
 pub mod companion;
+pub mod consumables;
 pub mod coordinator;
 pub mod ctx;
 pub mod death;

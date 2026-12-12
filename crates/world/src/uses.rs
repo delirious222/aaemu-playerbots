@@ -330,4 +330,28 @@ mod tests {
             assert_eq!(uses.recovery(item), ItemRecovery::default());
         }
     }
+
+    /// Reads the real compact database; run with `AA_COMPACT=<compact.sqlite3>`.
+    #[test]
+    #[ignore = "needs the server's compact.sqlite3: set AA_COMPACT"]
+    fn the_real_database_has_health_and_mana_potions() {
+        let path = std::env::var("AA_COMPACT").expect("AA_COMPACT not set");
+        let conn = Connection::open(path).unwrap();
+        let uses = ItemUses::load(&conn).unwrap();
+        let (mut health, mut mana) = (0, 0);
+        let mut ids: Vec<u32> = Vec::new();
+        each_row(&conn, "SELECT id FROM items WHERE use_skill_id != 0", |r| {
+            ids.push(r.u32(0));
+        })
+        .unwrap();
+        for id in ids {
+            let r = uses.recovery(id);
+            let anywhere = uses.needs(uses.skill(id)).is_empty();
+            health += usize::from(r.health && anywhere);
+            mana += usize::from(r.mana && anywhere);
+        }
+        println!("health potions {health}, mana potions {mana}");
+        assert!(health >= 5, "{health} health potions");
+        assert!(mana >= 5, "{mana} mana potions");
+    }
 }

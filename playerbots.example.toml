@@ -85,6 +85,9 @@ persona_spread = 0.6
 # calms down, one with poor gear looks for gear, one below level 50 keeps questing, one short of
 # money earns some. 0 = off, 1 = full effect.
 needs_drive = 1.0
+# A bot in a fight drinks the health potion it carries under 40 % health (the mana potion under
+# 20 % mana). Off: bots never use a potion on their own.
+potions = true
 # Let bots trade with real players too. Off: a bot only trades with other bots and declines every
 # trade request of a character that is not one of ours, so nobody can farm the goods and gold the
 # bots mint for themselves (gm_bootstrap).

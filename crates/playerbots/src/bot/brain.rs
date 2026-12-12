@@ -535,6 +535,8 @@ impl Brain {
         if !pack_busy {
             super::gear::duty(ctx, self.goal.as_ref().map(Goal::kind));
         }
+        // Potion duty: drinks a health or mana potion the bag holds when a fight goes badly.
+        super::consumables::duty(ctx);
         super::goals::housing::sync_marker(ctx);
         // A rift is running and the bot is free enough to help: the event goal replaces the small
         // things (never an operator's choice, and not while the goal cools down after a failure).

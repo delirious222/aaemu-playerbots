@@ -523,6 +523,19 @@ own budget), for all bots together. In two simulated hours next to a real player
 (chatty 1) says about 45 unasked lines, a neutral bot about 11, a typical one (0.3) about 5 and a
 quiet one (0.05) about 2; fifty chatterboxes together still say at most 2 ambient lines a minute.
 
+## Potions (`bot/consumables.rs`, `[behavior] potions`)
+
+A bot in a fight (`Combat::busy`, alive, in the world, not trading or loading) drinks a potion from
+its bag when its health is under 40 % (a mana potion under 20 % mana, health first). The potion is
+the stack in the lowest bag slot whose use skill restores that pool to the user
+(`World::item_recovery`, from the real data: 17 health and 18 mana potions in the 1.2.4.13
+compact, checked by an ignored test with `AA_COMPACT`), works anywhere (`World::skill_needs` is
+empty) and is off its cooldown. It is cast on the bot itself with `CSStartSkill` with an item
+caster (`cs::start_skill_item`, as the guild supplies do while resting) and the skill is held back
+6 s on the bot's side. The bot drinks what it already carries (loot, quest rewards, guild
+supplies, GM bootstrap); where potions are bought is not part of the duty. `potions = false` turns
+it off.
+
 ## Needs and mood (`bot/central.rs`, `[behavior] needs_drive`)
 
 The goal scorer leans towards what a bot needs, with plain rules and no model. Everything is read

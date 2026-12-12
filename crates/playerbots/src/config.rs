@@ -242,6 +242,9 @@ pub struct BehaviorCfg {
     /// bot calms down, one with poor gear looks for gear, one below level 50 keeps questing. 0
     /// switches it off, 1 is the full effect.
     pub needs_drive: f32,
+    /// A bot in a fight drinks the health or mana potion it carries when its health is under 40 %
+    /// (mana under 20 %), see `bot::consumables`. Off: bots never use a potion on their own.
+    pub potions: bool,
     /// Trade with real players too: the bots answer a trade request of a character that is not one
     /// of ours. Off by default: a bot then only trades with other bots, and a real player can
     /// neither farm the bots' (GM-minted) goods and gold nor hold them in a trade window.
@@ -294,6 +297,7 @@ impl Default for BehaviorCfg {
             wander: 0.5,
             persona_spread: 0.6,
             needs_drive: 1.0,
+            potions: true,
             trade_with_players: false,
             portals: true,
             dungeons: true,
