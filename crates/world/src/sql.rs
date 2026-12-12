@@ -120,6 +120,17 @@ pub fn table_exists(conn: &Connection, name: &str) -> Result<bool> {
     .with_context(|| format!("look for table `{name}`"))
 }
 
+/// Whether table `table` has a column `column`.
+pub fn column_exists(conn: &Connection, table: &str, column: &str) -> Result<bool> {
+    conn.query_row(
+        "SELECT COUNT(*) FROM pragma_table_info(?1) WHERE name = ?2",
+        [table, column],
+        |r| r.get::<_, i64>(0),
+    )
+    .map(|n| n > 0)
+    .with_context(|| format!("look for column `{table}.{column}`"))
+}
+
 /// Runs `sql` and calls `f` for every row.
 pub fn each_row(conn: &Connection, sql: &str, mut f: impl FnMut(&Row<'_>)) -> Result<()> {
     let mut stmt = conn

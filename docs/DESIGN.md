@@ -781,16 +781,24 @@ regrading need `bots.gm_bootstrap`, regrading also `[gear] regrade`.
   `SCGradeEnchantResult` (0x09c: `u8 result, Item, u8 grade before, u8 after`) is
   `WorldEvent::GradeEnchantResult` (`grade_enchant_result`: 0 break, 1 downgrade, 2 fail, 3 success,
   4 great success).
-* **Data** (`aa-world` `gear.rs`, `World::gear()`): one 8-byte `GearItem` per equippable template
+* **Data** (`aa-world` `gear.rs`, `World::gear()`): one 10-byte `GearItem` per equippable template
   (slot type, armor/weapon/accessory, armor kind or holdable, item level, level requirement, fixed
-  grade, gender, gradable and regradable flags; about 8 500 templates, 124 KB with the rest), the
+  grade, gender, gradable and regradable flags, the weights of the five primary stats; about 8 500 templates, about 150 KB with the rest), the
   lunagems (where they fit, the lowest item level), sockets by slot type and grade, the socket
   chances (100 % for the first gem, 50 % after), the grade facts (order, stat multiplier, regrade
   odds), the copper offers of spawned merchants at the grade the server normalizes them to, the plain
   regrade scrolls and the reward choices of every quest in the order of the client's index. The
   server checks none of a client's rules (level requirement, gem fit, socket count): the bots do.
 * **Value** (`bot/gear/eval.rs`, pure): `(item level + 4) * grade factor * affinity * (1 + 4 % per
-  gem)`. The affinity (`Fit::of` the class build: armor kind, weapon kinds in order, shield, bow)
+  gem)`. The **stat factor** comes on top of the affinity: each piece carries the weights of the five
+  primary stats (strength, agility, stamina, intelligence, spirit) of its `mod_set_id`
+  (`equip_item_attr_modifiers`, 79 sets such as `str:5,dex:3,sta:0,int:0,spi:2`; 95 % of the pieces
+  from level 10 have one, checked on the 1.2.4.13 compact), packed in 15 bits of `GearItem::stats`.
+  `Fit::stats` is the build's profile (`stat_profile`: its primary stat in full; melee plus 0.3
+  agility; healer plus 0.6 stamina; tank stamina first plus 0.3 of its primary stat). The factor is
+  `0.6 + 0.4 * cos^2` between the two, so a piece with the right stats counts in full, one with all
+  the wrong stats 60 %, and a piece without stat data 100 %; it never makes an unsuitable armor or
+  weapon kind suitable. Quest reward picks and the gear goal use the same value. The affinity (`Fit::of` the class build: armor kind, weapon kinds in order, shield, bow)
   is 1 for armor of the build's kind, cloaks and accessories, 0.55 for another armor kind, 1 down to
   0.6 for the build's weapon kinds, 0 for other weapons and for a shield the build does not use.
   Both hands count together (a two-handed weapon 1.8 times). A bag piece goes on when it adds at

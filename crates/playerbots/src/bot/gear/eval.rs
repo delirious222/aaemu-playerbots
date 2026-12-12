@@ -21,7 +21,7 @@ use aa_world::gear::{
 };
 use smallvec::SmallVec;
 
-use crate::archetype::Archetype;
+use crate::archetype::{Archetype, Role};
 
 /// The equipment slots the bots manage (0..=18: head to instrument).
 pub const SLOTS: usize = 19;
@@ -115,7 +115,14 @@ pub struct Fit {
     pub shield: bool,
     /// Shoots a bow.
     pub bow: bool,
+    /// How much the build wants strength, agility, stamina, intelligence and spirit (0 to 1);
+    /// all 0 when the build has no stat profile (every piece then suits it equally well).
+    pub stats: [f32; 5],
 }
+
+/// The least a piece whose stats are all wrong is worth next to one whose stats fit: the stat
+/// factor runs from this to 1 ([`Fit::stat_factor`]).
+pub const STAT_FLOOR: f32 = 0.6;
 
 impl Fit {
     /// The fit of a class build.
@@ -133,11 +140,43 @@ impl Fit {
             bow: weapons.contains(&holdable::BOW[0]),
             weapons,
             shield: a.uses_shield,
+            stats: stat_profile(a),
         }
     }
 
-    /// How well `item` suits the build, 0 (never wear it) to 1.
+    /// How well the primary stats of `item` suit the build, [`STAT_FLOOR`] (the stats are all
+    /// wrong) to 1 (they are the build's); 1 when either side has no stat data. It is the squared
+    /// cosine between the build's profile and the piece's weights, so a piece with the right
+    /// main stat and a little of the next one still counts nearly in full.
+    pub fn stat_factor(&self, item: &GearItem) -> f32 {
+        let w = item.stat_weights().map(f32::from);
+        let (dot, nb, nw) = self
+            .stats
+            .iter()
+            .zip(w)
+            .fold((0.0, 0.0, 0.0), |(d, nb, nw), (&b, w)| {
+                (d + b * w, nb + b * b, nw + w * w)
+            });
+        if nb <= 0.0 || nw <= 0.0 {
+            return 1.0;
+        }
+        let cos = dot / (nb.sqrt() * nw.sqrt());
+        STAT_FLOOR + (1.0 - STAT_FLOOR) * cos * cos
+    }
+
+    /// How well `item` suits the build, 0 (never wear it) to 1: what kind of piece it is
+    /// ([`Fit::kind_affinity`]) times how well its stats fit ([`Fit::stat_factor`]).
     pub fn affinity(&self, item: &GearItem) -> f32 {
+        let kind = self.kind_affinity(item);
+        if kind <= 0.0 {
+            return 0.0;
+        }
+        kind * self.stat_factor(item)
+    }
+
+    /// How well the kind of `item` (armor kind, weapon kind, shield, bow) suits the build, 0
+    /// (never wear it) to 1.
+    pub fn kind_affinity(&self, item: &GearItem) -> f32 {
         if !item.character_gear() {
             return 0.0;
         }
@@ -192,6 +231,36 @@ impl Fit {
             .find(|ids| ids.contains(&first))
             .unwrap_or(&[])
     }
+}
+
+/// What a build wants of strength, agility, stamina, intelligence and spirit: its primary stat in
+/// full and what its role adds (a melee fighter some agility for the critical rate, a healer
+/// stamina to last). A tank wants stamina first, whatever its archetype lists as primary stat,
+/// and a little of that stat.
+pub fn stat_profile(a: &Archetype) -> [f32; 5] {
+    let mut p = [0.0f32; 5];
+    let main = usize::from(a.primary_stat);
+    let mut give = |stat: usize, share: f32| {
+        if let Some(x) = p.get_mut(stat) {
+            *x = x.max(share);
+        }
+    };
+    match a.role {
+        Role::Tank => {
+            give(2, 1.0);
+            give(main, 0.3);
+        }
+        Role::Melee => {
+            give(main, 1.0);
+            give(1, 0.3);
+        }
+        Role::Healer => {
+            give(main, 1.0);
+            give(2, 0.6);
+        }
+        Role::Ranged | Role::Caster => give(main, 1.0),
+    }
+    p
 }
 
 /// The value of a piece (see the module docs); 0 when it does not suit the build.
@@ -622,6 +691,7 @@ pub(crate) mod tests {
             fixed_grade: NO_GRADE,
             gender: 0,
             flags: F_GRADABLE | F_ENCHANTABLE,
+            stats: 0,
         }
     }
 
@@ -635,6 +705,7 @@ pub(crate) mod tests {
             fixed_grade: NO_GRADE,
             gender: 0,
             flags: F_GRADABLE | F_ENCHANTABLE,
+            stats: 0,
         }
     }
 
@@ -644,6 +715,7 @@ pub(crate) mod tests {
             weapons: [1, 5, 6].into_iter().collect(),
             shield: true,
             bow: false,
+            stats: [0.0; 5],
         }
     }
 
@@ -653,6 +725,7 @@ pub(crate) mod tests {
             weapons: [8, 3, 1].into_iter().collect(),
             shield: false,
             bow: false,
+            stats: [0.0; 5],
         }
     }
 
@@ -844,5 +917,100 @@ pub(crate) mod tests {
             slot_types_for(equip_slot::OFFHAND, &fit),
             [slot_type::SHIELD]
         );
+    }
+
+    fn with_stats(item: GearItem, w: [i64; 5]) -> GearItem {
+        GearItem {
+            stats: aa_world::gear::pack_stats(w),
+            ..item
+        }
+    }
+
+    fn melee_fit() -> Fit {
+        Fit {
+            stats: [1.0, 0.3, 0.0, 0.0, 0.0],
+            ..plate_sword_and_shield()
+        }
+    }
+
+    #[test]
+    fn the_stat_profile_follows_the_primary_stat_and_the_role() {
+        let a: Vec<Archetype> = serde_json::from_str(include_str!("../../../data/archetypes.json"))
+            .expect("archetypes");
+        let of = |role: Role| stat_profile(a.iter().find(|a| a.role == role).expect("role"));
+        let melee = of(Role::Melee);
+        assert_eq!(
+            (melee[0], melee[1]),
+            (1.0, 0.3),
+            "strength and some agility"
+        );
+        let ranged = of(Role::Ranged);
+        assert_eq!(ranged, [0.0, 1.0, 0.0, 0.0, 0.0], "agility");
+        let caster = of(Role::Caster);
+        assert_eq!(caster, [0.0, 0.0, 0.0, 1.0, 0.0], "intelligence");
+        let healer = of(Role::Healer);
+        assert_eq!((healer[4], healer[2]), (1.0, 0.6), "spirit and stamina");
+        let tank = of(Role::Tank);
+        assert_eq!(tank[2], 1.0, "stamina");
+    }
+
+    #[test]
+    fn the_stat_factor_runs_from_the_floor_to_one_and_unknown_stats_are_neutral() {
+        let fit = melee_fit();
+        let base = armor(slot_type::HEAD, 3, 20);
+        let strength = with_stats(base, [6, 0, 0, 0, 0]);
+        let intellect = with_stats(base, [0, 0, 0, 6, 4]);
+        assert!(fit.stat_factor(&strength) > 0.95);
+        assert_eq!(fit.stat_factor(&intellect), STAT_FLOOR);
+        assert_eq!(fit.stat_factor(&base), 1.0, "no stat data");
+        assert_eq!(
+            Fit::default().stat_factor(&strength),
+            1.0,
+            "no build profile"
+        );
+        // some agility next to the strength still counts nearly in full
+        let mixed = with_stats(base, [6, 5, 4, 0, 0]);
+        assert!(fit.stat_factor(&mixed) > 0.8, "{}", fit.stat_factor(&mixed));
+        // the stats never turn a piece that does not suit the build into one that does
+        assert_eq!(
+            fit.affinity(&with_stats(armor(slot_type::HEAD, 4, 20), [6, 0, 0, 0, 0])),
+            0.0
+        );
+    }
+
+    #[test]
+    fn a_piece_with_the_builds_stats_replaces_one_with_the_wrong_stats() {
+        let mut t = Table::default();
+        t.items.insert(
+            1,
+            with_stats(armor(slot_type::HEAD, 3, 20), [0, 0, 0, 6, 4]),
+        );
+        t.items.insert(
+            2,
+            with_stats(armor(slot_type::HEAD, 3, 20), [6, 3, 0, 0, 0]),
+        );
+        let fit = melee_fit();
+        let worn = Worn::build([(equip_slot::HEAD, 100, 1, 0)], |_| Some(0), &t, &fit);
+        let m = best_move(&worn, [bag(7, 2)], &t, &fit, 25, 1, None, |_| false).unwrap();
+        assert_eq!((m.slot, m.worn_id), (equip_slot::HEAD, 100));
+        // and the other way round it stays put
+        let worn = Worn::build([(equip_slot::HEAD, 100, 2, 0)], |_| Some(0), &t, &fit);
+        assert!(best_move(&worn, [bag(7, 1)], &t, &fit, 25, 1, None, |_| false).is_none());
+    }
+
+    #[test]
+    fn a_much_better_level_still_beats_the_right_stats() {
+        let mut t = Table::default();
+        t.items.insert(
+            1,
+            with_stats(armor(slot_type::HEAD, 3, 20), [6, 3, 0, 0, 0]),
+        );
+        t.items.insert(
+            2,
+            with_stats(armor(slot_type::HEAD, 3, 40), [0, 0, 0, 6, 4]),
+        );
+        let fit = melee_fit();
+        let worn = Worn::build([(equip_slot::HEAD, 100, 1, 0)], |_| Some(0), &t, &fit);
+        assert!(best_move(&worn, [bag(7, 2)], &t, &fit, 45, 1, None, |_| false).is_some());
     }
 }

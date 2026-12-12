@@ -4,8 +4,8 @@
 //!
 //! The gear feature of the bots (equip the best piece, buy or mint the tier the level calls for,
 //! socket lunagems, regrade) reads this. It is loaded with the world and kept compact: one
-//! [`GearItem`] of 8 bytes per equippable template in an [`IdMap`] (about 8 500 templates in the
-//! 1.2 data, some 124 KB with the rest), a few small tables, and the merchant goods that are gear
+//! [`GearItem`] of 10 bytes per equippable template in an [`IdMap`] (about 8 500 templates in the
+//! 1.2 data, some 150 KB with the rest), a few small tables, and the merchant goods that are gear
 //! or gems.
 //!
 //! Sources (the server's `compact.sqlite3`):
@@ -39,7 +39,7 @@ use rustc_hash::FxHashMap;
 
 use crate::geom::IdMap;
 use crate::npc::NpcTemplate;
-use crate::sql::{each_row, table_exists, RowExt};
+use crate::sql::{column_exists, each_row, table_exists, RowExt};
 
 /// `EquipmentItemSlotType`: the slot type of a piece (`allowed_gear_slots` on the server).
 pub mod slot_type {
@@ -307,7 +307,7 @@ pub const F_GRADABLE: u8 = 1;
 /// [`GearItem::flags`]: a regrade scroll works on it (`items.grade_enchantable`).
 pub const F_ENCHANTABLE: u8 = 2;
 
-/// What a bot needs to know about one equippable template. 8 bytes.
+/// What a bot needs to know about one equippable template. 10 bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GearItem {
     /// The slot type ([`slot_type`]).
@@ -327,9 +327,36 @@ pub struct GearItem {
     pub gender: u8,
     /// [`F_GRADABLE`], [`F_ENCHANTABLE`].
     pub flags: u8,
+    /// The five primary stat weights of the piece, packed by [`pack_stats`] (strength, agility,
+    /// stamina, intelligence, spirit: `equip_item_attr_modifiers` through the template's
+    /// `mod_set_id`); 0 when the item has none.
+    pub stats: u16,
+}
+
+/// Bits per stat weight in [`GearItem::stats`] (weights are 0 to 6 in the 1.2 data).
+const STAT_BITS: u32 = 3;
+/// The largest stat weight kept.
+pub const MAX_STAT_WEIGHT: i64 = (1 << STAT_BITS) - 1;
+
+/// Packs the weights of strength, agility, stamina, intelligence and spirit into a
+/// [`GearItem::stats`] (each clamped to 0..=7).
+pub fn pack_stats(weights: [i64; 5]) -> u16 {
+    weights.iter().enumerate().fold(0u16, |acc, (i, &w)| {
+        acc | (w.clamp(0, MAX_STAT_WEIGHT) as u16) << (STAT_BITS * i as u32)
+    })
 }
 
 impl GearItem {
+    /// The weights of strength, agility, stamina, intelligence and spirit; all 0 for an item
+    /// without stat data.
+    pub fn stat_weights(&self) -> [u8; 5] {
+        let mut w = [0u8; 5];
+        for (i, slot) in w.iter_mut().enumerate() {
+            *slot = ((self.stats >> (STAT_BITS * i as u32)) & MAX_STAT_WEIGHT as u16) as u8;
+        }
+        w
+    }
+
     /// Whether a character of `level` and `gender` may wear it: the level requirement is met (the
     /// server does not check it), and an item without a requirement is at most two levels above
     /// the character (what a player would wear), and the gender fits.
@@ -645,8 +672,22 @@ impl GearData {
 
 /// The equippable templates of the three item class tables, with their `items` columns.
 fn load_items(conn: &Connection) -> Result<IdMap<GearItem>> {
+    // (the primary stat weights of every mod set, `equip_item_attr_modifiers`)
+    let mut stat_sets: rustc_hash::FxHashMap<i64, u16> = rustc_hash::FxHashMap::default();
+    if table_exists(conn, "equip_item_attr_modifiers")? {
+        each_row(
+            conn,
+            "SELECT id, str_weight, dex_weight, sta_weight, int_weight, spi_weight \
+             FROM equip_item_attr_modifiers",
+            |r| {
+                let w = [r.int(1), r.int(2), r.int(3), r.int(4), r.int(5)];
+                stat_sets.insert(r.int(0), pack_stats(w));
+            },
+        )
+        .context("read equip_item_attr_modifiers")?;
+    }
     const COLS: &str = "i.LEVEL, i.level_requirement, i.fixed_grade, i.char_gender_id, \
-                        i.gradable, i.grade_enchantable";
+                        i.gradable, i.grade_enchantable, @MOD_SET@";
     let sources: [(&str, String, GearClass); 3] = [
         (
             "item_armors",
@@ -680,6 +721,13 @@ fn load_items(conn: &Connection) -> Result<IdMap<GearItem>> {
         {
             continue;
         }
+        // (a database without the stat sets of the items gives pieces without stats)
+        let mod_set = if column_exists(conn, table, "mod_set_id")? {
+            "x.mod_set_id"
+        } else {
+            "0"
+        };
+        let sql = sql.replace("@MOD_SET@", mod_set);
         each_row(conn, &sql, |r| {
             let fixed = r.int(5);
             let mut flags = 0;
@@ -704,6 +752,7 @@ fn load_items(conn: &Connection) -> Result<IdMap<GearItem>> {
                     },
                     gender: r.u8(6),
                     flags,
+                    stats: stat_sets.get(&r.int(9)).copied().unwrap_or(0),
                 },
             ));
         })
@@ -1134,5 +1183,75 @@ mod tests {
         assert!(holdable::of_name("Trident").is_empty());
         assert_eq!(slot_name(equip_slot::OFFHAND), "offhand");
         assert!(allowed_slots(slot_type::COSPLAY).is_empty());
+    }
+
+    #[test]
+    fn the_stat_weights_of_a_piece_come_from_its_mod_set() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE items (id INT, LEVEL INT, level_requirement INT, fixed_grade INT,
+               char_gender_id INT, gradable TEXT, grade_enchantable TEXT);
+             CREATE TABLE item_armors (id INT, item_id INT, slot_type_id INT, type_id INT,
+               mod_set_id INT);
+             CREATE TABLE equip_item_attr_modifiers (id INT, alias TEXT, str_weight INT,
+               dex_weight INT, sta_weight INT, int_weight INT, spi_weight INT);
+             INSERT INTO items VALUES (1, 30, 28, -1, 0, 't', 't'), (2, 30, 28, -1, 0, 't', 't'),
+               (3, 30, 28, -1, 0, 't', 't');
+             INSERT INTO item_armors VALUES (1, 1, 1, 3, 10), (2, 2, 3, 3, 99), (3, 3, 4, 3, NULL);
+             INSERT INTO equip_item_attr_modifiers VALUES
+               (10, 'str:5,dex:3,sta:0,int:0,spi:2', 5, 3, 0, 0, 2);",
+        )
+        .unwrap();
+        let items = load_items(&conn).unwrap();
+        assert_eq!(items.get(1).unwrap().stat_weights(), [5, 3, 0, 0, 2]);
+        assert_eq!(
+            items.get(2).unwrap().stats,
+            0,
+            "a mod set that is not listed"
+        );
+        assert_eq!(items.get(3).unwrap().stats, 0, "no mod set");
+        assert_eq!(pack_stats([6, 5, 4, 0, 0]), pack_stats([6, 5, 4, 0, 0]));
+        assert_eq!(
+            GearItem {
+                stats: pack_stats([9, -1, 3, 0, 7]),
+                ..*items.get(1).unwrap()
+            }
+            .stat_weights(),
+            [7, 0, 3, 0, 7],
+            "clamped to 0..=7"
+        );
+    }
+
+    #[test]
+    fn a_database_without_mod_sets_gives_pieces_without_stats() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE items (id INT, LEVEL INT, level_requirement INT, fixed_grade INT,
+               char_gender_id INT, gradable TEXT, grade_enchantable TEXT);
+             CREATE TABLE item_armors (id INT, item_id INT, slot_type_id INT, type_id INT);
+             INSERT INTO items VALUES (1, 30, 28, -1, 0, 't', 't');
+             INSERT INTO item_armors VALUES (1, 1, 1, 3);",
+        )
+        .unwrap();
+        let items = load_items(&conn).unwrap();
+        assert_eq!(items.get(1).unwrap().stats, 0);
+    }
+
+    /// Reads the real compact database; run with `AA_COMPACT=<compact.sqlite3>`.
+    #[test]
+    #[ignore = "needs the server's compact.sqlite3: set AA_COMPACT"]
+    fn most_real_pieces_have_stat_weights() {
+        let path = std::env::var("AA_COMPACT").expect("AA_COMPACT not set");
+        let conn = Connection::open(path).unwrap();
+        let items = load_items(&conn).unwrap();
+        let (mut total, mut with) = (0, 0);
+        for (_, it) in items.iter() {
+            if it.req >= 10 {
+                total += 1;
+                with += usize::from(it.stats != 0);
+            }
+        }
+        assert!(total > 3000, "{total} pieces from level 10");
+        assert!(with * 100 / total >= 90, "{with} of {total} have stats");
     }
 }
