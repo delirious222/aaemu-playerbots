@@ -46,6 +46,7 @@ pub struct LlmConfig {
     /// Let the director's answer carry a short note the bot keeps in its journal (shown to the
     /// model again as the bot's own memories, quoted as data).
     pub director_notes: bool,
+    pub director_needs: bool,
 }
 
 impl LlmConfig {
@@ -81,6 +82,7 @@ impl std::fmt::Debug for LlmConfig {
             .field("director_triggers", &self.director_triggers)
             .field("director_min_gap_secs", &self.director_min_gap_secs)
             .field("director_notes", &self.director_notes)
+            .field("director_needs", &self.director_needs)
             .finish()
     }
 }
@@ -104,6 +106,7 @@ impl Default for LlmConfig {
             director_triggers: true,
             director_min_gap_secs: 120,
             director_notes: true,
+            director_needs: true,
         }
     }
 }
