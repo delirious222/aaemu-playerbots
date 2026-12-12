@@ -96,8 +96,13 @@ const REPLY_GAP_MS: (u64, u64) = (8_000, 14_000);
 const BURST: usize = 4;
 /// The window of [`BURST`].
 const BURST_SPAN_MS: u64 = 120_000;
-/// Think time before a canned reply is sent.
-const CANNED_DELAY_MS: (u64, u64) = (1_500, 4_000);
+/// Think time before a canned reply is typed; the typing time of the line comes on top.
+const CANNED_DELAY_MS: (u64, u64) = (600, 1_500);
+/// A person's typing speed, in ms a character; a line takes this long to type on top of the
+/// think time (see [`typing_ms`]).
+const TYPING_MS_PER_CHAR: (u64, u64) = (80, 160);
+/// The longest typing time added to a line.
+const TYPING_CAP_MS: u64 = 4_000;
 /// Extra think time after an LLM reply arrived.
 const LLM_DELAY_MS: (u64, u64) = (200, 1_000);
 /// An LLM request that has not answered after this long is forgotten.
@@ -634,6 +639,14 @@ fn rand_range(rng: &mut fastrand::Rng, (lo, hi): (u64, u64)) -> u64 {
     }
 }
 
+/// How long a person takes to type `text`: a longer line goes out later than a short one.
+fn typing_ms(rng: &mut fastrand::Rng, text: &str) -> u64 {
+    let chars = text.chars().count() as u64;
+    chars
+        .saturating_mul(rand_range(rng, TYPING_MS_PER_CHAR))
+        .min(TYPING_CAP_MS)
+}
+
 /// `mean` times a random factor in `lo..hi`.
 fn spread(rng: &mut fastrand::Rng, mean: u64, lo: f32, hi: f32) -> u64 {
     (mean as f32 * (lo + (hi - lo) * rng.f32())) as u64
@@ -833,7 +846,7 @@ impl Social {
         match (p.ask, written) {
             (Ask::Reply(plan), Some(text)) => {
                 self.due = Some(Due {
-                    at_ms,
+                    at_ms: at_ms + typing_ms(inp.rng, &text),
                     action: reply_action(&plan, text),
                     how: Sent::Llm,
                     who: plan.who.clone().into_boxed_str(),
@@ -848,7 +861,7 @@ impl Social {
             }
             (Ask::Ambient(_), Some(text)) => {
                 self.due = Some(Due {
-                    at_ms,
+                    at_ms: at_ms + typing_ms(inp.rng, &text),
                     action: Action::Say(text),
                     how: Sent::LlmAmbient,
                     who: "".into(),
@@ -1047,7 +1060,7 @@ impl Social {
             return;
         };
         self.due = Some(Due {
-            at_ms: inp.now_ms + rand_range(inp.rng, CANNED_DELAY_MS),
+            at_ms: inp.now_ms + rand_range(inp.rng, CANNED_DELAY_MS) + typing_ms(inp.rng, &text),
             action: reply_action(plan, text),
             how: Sent::Canned,
             who: plan.who.clone().into_boxed_str(),

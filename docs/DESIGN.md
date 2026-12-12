@@ -487,6 +487,10 @@ swear now and then. The chat reads three traits of the bot's `Profile` (`chatty`
   the first 30 s after a spawn only a level or a death counts. The brain still notes the ends of
   duels and trades (`end_goal`); the duel's outcome picks the won or lost lines. Nothing outside
   the social module had to change for it. A fresh event of a higher rank is not replaced.
+* **Typing time** (`typing_ms`): a line goes out after a short think time (0.6 to 1.5 s for a canned
+  reply, 0.2 to 1 s once an LLM reply arrived) plus the time a person needs to type it, 80 to 160 ms
+  a character and at most 4 s, so a short "lol" comes back quickly and a sentence takes a few
+  seconds longer. Any one reply still goes out within 6 s of the line it answers.
 * **Ambient and channel lines** are tried at the look-around (every 15 to 30 s) when the bot's
   own schedule says so, a real player is near (with `chatter_needs_player`), the bot's cap has
   room and the process-wide budget gives a slot (`ambient_per_min`, `channel_lines_per_hour`,

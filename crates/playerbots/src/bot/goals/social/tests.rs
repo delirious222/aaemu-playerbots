@@ -1395,3 +1395,17 @@ async fn the_llm_writes_some_ambient_lines_and_the_table_is_the_fallback() {
     assert!(social.pending.is_none());
     assert_eq!(m.hits.load(Ordering::SeqCst), 1);
 }
+
+#[test]
+fn a_longer_line_takes_longer_to_type_and_typing_is_capped() {
+    let mut rng = fastrand::Rng::with_seed(7);
+    for _ in 0..50 {
+        let short = typing_ms(&mut rng, "lol");
+        let medium = typing_ms(&mut rng, "same, the queue was awful");
+        assert!(short <= 3 * TYPING_MS_PER_CHAR.1, "{short}");
+        assert!(medium >= 25 * TYPING_MS_PER_CHAR.0, "{medium}");
+        assert!(medium > short);
+    }
+    assert_eq!(typing_ms(&mut rng, ""), 0);
+    assert_eq!(typing_ms(&mut rng, &"x".repeat(500)), TYPING_CAP_MS);
+}

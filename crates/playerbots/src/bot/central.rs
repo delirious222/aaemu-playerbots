@@ -78,6 +78,8 @@ pub struct Dossier<'a> {
 pub enum Need {
     /// Health is low.
     Recover,
+    /// Several goals in a row failed: a break and something easier.
+    Break,
     /// The last goal failed.
     Rethink,
     /// The worn gear is below what the level asks.
@@ -98,6 +100,9 @@ impl Need {
     pub fn text(self) -> &'static str {
         match self {
             Need::Recover => "recover health before anything risky",
+            Need::Break => {
+                "take a break and do something easier before trying the hard thing again"
+            }
             Need::Rethink => "rethink the approach after the failure before trying again",
             Need::Gear => "improve the worn gear (armor and weapons)",
             Need::Progress => "keep progressing towards the level cap",
@@ -118,6 +123,9 @@ pub fn needs(d: &Dossier<'_>) -> Needs {
     if d.hp_pct < LOW_HP_PCT {
         add(Need::Recover);
     }
+    if mood(d.recent) == Mood::Frustrated {
+        add(Need::Break);
+    }
     if d.recent.last().is_some_and(|&(_, ok)| !ok) {
         add(Need::Rethink);
     }
@@ -134,6 +142,33 @@ pub fn needs(d: &Dossier<'_>) -> Needs {
         add(Need::Company);
     }
     out
+}
+
+/// How the bot feels about how it has been doing, from its last goals.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mood {
+    /// The last goals went well.
+    Confident,
+    /// Neither streak.
+    Steady,
+    /// Most of the last goals failed.
+    Frustrated,
+}
+
+/// The goals that count for the mood.
+const MOOD_WINDOW: usize = 5;
+
+/// The mood after `recent` (oldest first): frustrated when at least three of the last five goals
+/// failed, confident after three good ones in a row.
+pub fn mood(recent: &[(GoalKind, bool)]) -> Mood {
+    let last = &recent[recent.len().saturating_sub(MOOD_WINDOW)..];
+    if last.iter().filter(|&&(_, ok)| !ok).count() >= 3 {
+        Mood::Frustrated
+    } else if last.len() >= 3 && last[last.len() - 3..].iter().all(|&(_, ok)| ok) {
+        Mood::Confident
+    } else {
+        Mood::Steady
+    }
 }
 
 /// The friends in a journal's relationships: how many, and the one trusted most.
@@ -177,6 +212,11 @@ pub fn describe(d: &Dossier<'_>) -> String {
             );
         }
         None => out.push_str("Friends: no character you trust yet.\n"),
+    }
+    match mood(d.recent) {
+        Mood::Frustrated => out.push_str("Mood: frustrated, most of your last goals failed.\n"),
+        Mood::Confident => out.push_str("Mood: confident, your last goals went well.\n"),
+        Mood::Steady => {}
     }
     let list = needs(d);
     if list.is_empty() {
@@ -261,6 +301,38 @@ mod tests {
             needs(&d).as_slice(),
             &[Need::Recover, Need::Rethink, Need::Progress]
         );
+    }
+
+    #[test]
+    fn repeated_failures_make_the_bot_frustrated_and_ask_for_a_break() {
+        let recent = [
+            (GoalKind::Quest, true),
+            (GoalKind::Grind, false),
+            (GoalKind::Quest, false),
+            (GoalKind::Grind, false),
+        ];
+        let d = base(&recent);
+        assert_eq!(mood(&recent), Mood::Frustrated);
+        assert_eq!(
+            needs(&d).as_slice(),
+            &[Need::Break, Need::Rethink, Need::Progress]
+        );
+        assert!(describe(&d).contains("Mood: frustrated"));
+    }
+
+    #[test]
+    fn three_good_goals_in_a_row_are_confidence_and_old_failures_fade() {
+        let recent = [
+            (GoalKind::Grind, false),
+            (GoalKind::Grind, false),
+            (GoalKind::Grind, false),
+            (GoalKind::Quest, true),
+            (GoalKind::Quest, true),
+            (GoalKind::Quest, true),
+        ];
+        assert_eq!(mood(&recent), Mood::Confident);
+        assert_eq!(mood(&recent[..2]), Mood::Steady);
+        assert_eq!(mood(&[]), Mood::Steady);
     }
 
     #[test]
