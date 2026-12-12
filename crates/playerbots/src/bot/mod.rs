@@ -21,6 +21,7 @@
 
 pub mod avoid;
 pub mod brain;
+pub mod central;
 pub mod cmd;
 pub mod combat;
 pub mod companion;
