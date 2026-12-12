@@ -523,6 +523,37 @@ own budget), for all bots together. In two simulated hours next to a real player
 (chatty 1) says about 45 unasked lines, a neutral bot about 11, a typical one (0.3) about 5 and a
 quiet one (0.05) about 2; fifty chatterboxes together still say at most 2 ambient lines a minute.
 
+## Needs and mood (`bot/central.rs`, `[behavior] needs_drive`)
+
+The goal scorer leans towards what a bot needs, with plain rules and no model. Everything is read
+from the bot itself: its state (level, hit points, money, quest log, worn gear against the tier of
+its level through `gear::eval::deficit`), its journal (the characters it trusts) and how its last
+goals ended.
+
+* **Outcomes** (`Outcomes`, in `Brain`): the last eight results in two bytes plus the kind of the
+  latest. A goal that ends well or fails (`Stuck`, `Timeout`, `Other`) is recorded; resting and
+  wandering, goals that found nothing to do and goals not built yet are not.
+* **Mood**: frustrated when at least three of the last five recorded goals failed, confident after
+  three good ones in a row, steady otherwise.
+* **Needs** (`needs`, at most four, most urgent first): recover (under 40 % hit points), take a break
+  (frustrated), rethink (the last goal failed), gear (worn gear 35 % or more below the level's
+  tier), progress (below level 50), money (under 2000 copper a level), company (a character with
+  trust 30 or more).
+* **Bias** (`bias`): each need and the mood multiply a few goal scores. Recover and break cut the
+  risky goals (grind, quest, dungeon, gank, warzone, duel, siege, event, trade run) to 0.5 and 0.4
+  and raise the calm ones; rethink cuts the goal that failed to 0.6; gear doubles the gear goal;
+  progress raises quest to 1.5 and grind to 1.2; money raises the earning goals to 1.4; company
+  raises the companion and field-party goals to 1.5; a confident bot takes the bold goals 1.2 times
+  as often. The factors are applied after the population director's bias in `Brain::scores_now`,
+  so a blocked goal (score 0) stays blocked and the bias never unblocks anything.
+  `needs_drive` (0 to 1, default 1) scales every factor towards 1; 0 is the old scorer.
+* **Cost**: a pick (a goal end, not a tick) reads the bot's state once, the journal once and
+  computes the gear deficit; `Outcomes` is three bytes and `size_of::<Bot>()` stays inside its
+  asserted budget.
+
+With `[llm] director_needs` the same dossier and needs are also told to the model (see
+[LLM control and the agent API](#llm-control-and-the-agent-api)); the scorer does not need it.
+
 ## Farming (`bot/farm/`, goal `farm`)
 
 Bots buy seeds, plant them, wait and harvest, and they grow what the economy is short of. Everything

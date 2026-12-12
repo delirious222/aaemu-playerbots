@@ -277,6 +277,8 @@ pub struct Brain {
     /// [`BotCmd::Party`] and dropped by every other way of queueing.
     party: Option<Box<PartyOrder>>,
     forced_fails: u8,
+    /// How the last goals ended, for the needs and the mood (see [`central`]).
+    outcomes: central::Outcomes,
     /// The last answer of [`gate`]: the bot clock it is good until, the level it was asked at and
     /// the goals it blocks.
     gated: Cell<(u64, u8, GoalMask)>,
@@ -302,6 +304,7 @@ impl Brain {
             args: None,
             party: None,
             forced_fails: 0,
+            outcomes: central::Outcomes::default(),
             gated: Cell::new((0, 0, 0)),
             ext: None,
         }
@@ -672,6 +675,12 @@ impl Brain {
         goal.stop(ctx);
         super::travel::on_goal_end(ctx);
         self.last = Some(kind);
+        // (found nothing to do or not built yet: neither a success nor a failure of the bot)
+        match why {
+            None => self.outcomes.push(kind, true),
+            Some(FailReason::NoTarget | FailReason::NotImplemented) => {}
+            Some(_) => self.outcomes.push(kind, false),
+        }
         if let Some(ext) = self.ext.as_mut() {
             ext.guild_service
                 .finish(ctx.now_ms, ctx.cfg.guild.work_percent);
@@ -812,6 +821,20 @@ impl Brain {
         });
         // the population director's goal multipliers (all 1.0 unless its policy sets some)
         ctx.hub.pop.bias.apply(&mut s);
+        // what the bot needs and how it feels (no model: plain rules, see `central`)
+        let drive = ctx.cfg.behavior.needs_drive;
+        if drive > 0.0 {
+            let needs = central::needs_of(ctx, self.outcomes);
+            let lean = central::bias(
+                &needs,
+                self.outcomes.mood(),
+                self.outcomes.failed_kind(),
+                drive,
+            );
+            for (score, factor) in s.iter_mut().zip(lean) {
+                *score *= factor;
+            }
+        }
         if let Some((_, role, master)) = profession::membership(ctx) {
             let available = !master && self.guild_service_available(ctx.now_ms);
             for kind in role.goals() {
@@ -1237,7 +1260,7 @@ impl Brain {
             situation.push('\n');
         }
         if ctx.cfg.llm.director_needs {
-            situation.push_str(&central::text(ctx, &recent));
+            situation.push_str(&central::text(ctx, self.outcomes));
         }
         if scored.iter().any(|&(goal, _)| goal == GoalKind::Fish) {
             use std::fmt::Write;

@@ -81,6 +81,10 @@ rest = 0.4
 wander = 0.5
 # 0 = every bot has the same temperament, 1 = the full spread stored in the roster.
 persona_spread = 0.6
+# How strongly a bot's needs and mood lean its goal choice, without any model: a frustrated bot
+# calms down, one with poor gear looks for gear, one below level 50 keeps questing, one short of
+# money earns some. 0 = off, 1 = full effect.
+needs_drive = 1.0
 # Let bots trade with real players too. Off: a bot only trades with other bots and declines every
 # trade request of a character that is not one of ours, so nobody can farm the goods and gold the
 # bots mint for themselves (gm_bootstrap).

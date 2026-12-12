@@ -238,6 +238,10 @@ pub struct BehaviorCfg {
     pub wander: f32,
     /// 0 gives every bot the same temperament, 1 the full spread of the roster.
     pub persona_spread: f32,
+    /// How strongly a bot's needs and mood lean its goal choice (see `bot::central`): a frustrated
+    /// bot calms down, one with poor gear looks for gear, one below level 50 keeps questing. 0
+    /// switches it off, 1 is the full effect.
+    pub needs_drive: f32,
     /// Trade with real players too: the bots answer a trade request of a character that is not one
     /// of ours. Off by default: a bot then only trades with other bots, and a real player can
     /// neither farm the bots' (GM-minted) goods and gold nor hold them in a trade window.
@@ -289,6 +293,7 @@ impl Default for BehaviorCfg {
             rest: 0.4,
             wander: 0.5,
             persona_spread: 0.6,
+            needs_drive: 1.0,
             trade_with_players: false,
             portals: true,
             dungeons: true,
@@ -1564,6 +1569,10 @@ impl Config {
             "behavior.persona_spread must be in 0..=1"
         );
         ensure!(
+            w.needs_drive.is_finite() && (0.0..=1.0).contains(&w.needs_drive),
+            "behavior.needs_drive must be in 0..=1"
+        );
+        ensure!(
             w.jump_rate.is_finite() && w.jump_rate >= 0.0,
             "behavior.jump_rate must be a number >= 0"
         );
@@ -2095,6 +2104,8 @@ mod tests {
         assert!(Config::parse("[server]\naccount_prefix = \"\"\n").is_err());
         assert!(Config::parse("[behavior]\ngrind = -1\n").is_err());
         assert!(Config::parse("[behavior]\npersona_spread = 2\n").is_err());
+        assert!(Config::parse("[behavior]\nneeds_drive = 1.5\n").is_err());
+        assert!(Config::parse("[behavior]\nneeds_drive = 0\n").is_ok());
         assert!(Config::parse("[bots]\ncount = 999999\n").is_err());
         assert!(Config::parse("[social]\nreply_chance = 1.5\n").is_err());
         assert!(Config::parse("[social]\nreply_radius_m = -1\n").is_err());

@@ -10,6 +10,10 @@
 //!   first: recover health, rethink after a failure, better gear, progress towards the level
 //!   cap, money, company of a friend. The function is pure and deterministic, so it also works
 //!   without a model.
+//! * **Drive.** [`bias`] turns the needs and the mood into multipliers on the goal scores, so the
+//!   scorer itself (no model needed) leans towards what the bot needs: a frustrated bot calms
+//!   down, a bot with poor gear looks for gear, a bot below the cap keeps questing. The strength
+//!   is `[behavior] needs_drive` (0 switches it off).
 //! * **Text.** [`describe`] renders the dossier and the needs as a few short lines that the
 //!   director appends to its situation text (`llm.director_needs`). The model still only chooses
 //!   among the options the brain offers: the central reading changes what it is told, not what
@@ -51,7 +55,7 @@ pub struct Friend {
 
 /// What the bot knows about itself, as the central reading sees it.
 #[derive(Debug, Clone, PartialEq)]
-pub struct Dossier<'a> {
+pub struct Dossier {
     /// Level.
     pub level: u8,
     /// Hit points in percent.
@@ -65,8 +69,8 @@ pub struct Dossier<'a> {
     pub quests_active: usize,
     /// Quests completed.
     pub quests_done: usize,
-    /// The last goals and whether they finished well, oldest first.
-    pub recent: &'a [(GoalKind, bool)],
+    /// How the last goals ended.
+    pub outcomes: Outcomes,
     /// How many characters the bot trusts.
     pub friends: usize,
     /// The one it trusts most.
@@ -113,7 +117,7 @@ impl Need {
 }
 
 /// The needs of the bot described by `d`, most urgent first, at most [`MAX_NEEDS`].
-pub fn needs(d: &Dossier<'_>) -> Needs {
+pub fn needs(d: &Dossier) -> Needs {
     let mut out = Needs::new();
     let mut add = |n: Need| {
         if out.len() < MAX_NEEDS && !out.contains(&n) {
@@ -123,10 +127,10 @@ pub fn needs(d: &Dossier<'_>) -> Needs {
     if d.hp_pct < LOW_HP_PCT {
         add(Need::Recover);
     }
-    if mood(d.recent) == Mood::Frustrated {
+    if d.outcomes.mood() == Mood::Frustrated {
         add(Need::Break);
     }
-    if d.recent.last().is_some_and(|&(_, ok)| !ok) {
+    if d.outcomes.failed_kind().is_some() {
         add(Need::Rethink);
     }
     if d.gear_deficit.is_some_and(|x| x >= GEAR_DEFICIT) {
@@ -155,20 +159,148 @@ pub enum Mood {
     Frustrated,
 }
 
-/// The goals that count for the mood.
-const MOOD_WINDOW: usize = 5;
+/// The last goals of a bot and how they ended: eight results in two bytes, plus the kind of the
+/// last one. Resting and wandering are not recorded, and neither are goals that found nothing to
+/// do; they say nothing about how the bot is doing.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct Outcomes {
+    /// Bit 0 is the latest goal, bit 1 the one before, and so on; 1 is a failure.
+    failed: u8,
+    /// How many of the bits mean something (at most 8).
+    len: u8,
+    /// The kind of the latest goal.
+    last: Option<GoalKind>,
+}
 
-/// The mood after `recent` (oldest first): frustrated when at least three of the last five goals
-/// failed, confident after three good ones in a row.
-pub fn mood(recent: &[(GoalKind, bool)]) -> Mood {
-    let last = &recent[recent.len().saturating_sub(MOOD_WINDOW)..];
-    if last.iter().filter(|&&(_, ok)| !ok).count() >= 3 {
-        Mood::Frustrated
-    } else if last.len() >= 3 && last[last.len() - 3..].iter().all(|&(_, ok)| ok) {
-        Mood::Confident
-    } else {
-        Mood::Steady
+impl Outcomes {
+    /// Goals that count for the mood.
+    const WINDOW: u32 = 5;
+
+    /// Records how a goal ended. Resting and wandering are not recorded.
+    pub fn push(&mut self, kind: GoalKind, ok: bool) {
+        if matches!(kind, GoalKind::Rest | GoalKind::Wander) {
+            return;
+        }
+        self.failed = (self.failed << 1) | u8::from(!ok);
+        self.len = (self.len + 1).min(8);
+        self.last = Some(kind);
     }
+
+    /// The kind of the latest goal if it failed.
+    pub fn failed_kind(&self) -> Option<GoalKind> {
+        if self.len > 0 && self.failed & 1 == 1 {
+            self.last
+        } else {
+            None
+        }
+    }
+
+    /// Frustrated when at least three of the last five goals failed, confident after three good
+    /// ones in a row.
+    pub fn mood(&self) -> Mood {
+        let in_window = (self.failed & ((1 << Self::WINDOW) - 1)).count_ones();
+        if in_window >= 3 {
+            Mood::Frustrated
+        } else if self.len >= 3 && self.failed & 0b111 == 0 {
+            Mood::Confident
+        } else {
+            Mood::Steady
+        }
+    }
+}
+
+/// Goals that risk the bot's life or its standing: the ones to avoid when it needs to recover or
+/// is frustrated.
+const RISKY: [GoalKind; 9] = [
+    GoalKind::Grind,
+    GoalKind::Quest,
+    GoalKind::Dungeon,
+    GoalKind::Gank,
+    GoalKind::Warzone,
+    GoalKind::Duel,
+    GoalKind::Siege,
+    GoalKind::Event,
+    GoalKind::TradeRun,
+];
+/// Goals that are easy and quiet: what a tired or frustrated person does.
+const CALM: [GoalKind; 6] = [
+    GoalKind::Rest,
+    GoalKind::Wander,
+    GoalKind::Fish,
+    GoalKind::Farm,
+    GoalKind::Housing,
+    GoalKind::Explore,
+];
+/// Goals that earn money.
+const EARNING: [GoalKind; 6] = [
+    GoalKind::Auction,
+    GoalKind::Market,
+    GoalKind::TradeRun,
+    GoalKind::Farm,
+    GoalKind::Fish,
+    GoalKind::Work,
+];
+/// Goals that are bold: a confident bot takes them more often.
+const BOLD: [GoalKind; 5] = [
+    GoalKind::Dungeon,
+    GoalKind::Duel,
+    GoalKind::Gank,
+    GoalKind::Warzone,
+    GoalKind::Siege,
+];
+
+/// Multipliers on the goal scores that make the scorer lean towards what the bot needs. `failed`
+/// is the kind of the last goal if it failed. `drive` (0 to 1) says how strongly: each factor `f`
+/// becomes `1 + (f - 1) * drive`, so 0 changes nothing. Every factor is positive: the bias never
+/// blocks a goal and never unblocks one (a score of 0 stays 0).
+pub fn bias(
+    needs: &[Need],
+    mood: Mood,
+    failed: Option<GoalKind>,
+    drive: f32,
+) -> [f32; GoalKind::COUNT] {
+    let mut m = [1.0f32; GoalKind::COUNT];
+    let mut scale = |kinds: &[GoalKind], f: f32| {
+        for k in kinds {
+            m[k.index()] *= f;
+        }
+    };
+    for need in needs {
+        match need {
+            Need::Recover => {
+                scale(&RISKY, 0.5);
+                scale(&[GoalKind::Rest], 1.5);
+            }
+            Need::Break => {
+                scale(&RISKY, 0.4);
+                scale(&CALM, 1.6);
+            }
+            Need::Rethink => {
+                if let Some(k) = failed {
+                    scale(&[k], 0.6);
+                }
+            }
+            Need::Gear => scale(&[GoalKind::Gear], 2.0),
+            Need::Progress => {
+                scale(&[GoalKind::Quest], 1.5);
+                scale(&[GoalKind::Grind], 1.2);
+            }
+            Need::Money => scale(&EARNING, 1.4),
+            Need::Company => scale(&[GoalKind::Companion, GoalKind::FieldParty], 1.5),
+        }
+    }
+    if mood == Mood::Confident {
+        scale(&BOLD, 1.2);
+    }
+    let drive = if drive.is_finite() {
+        drive.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    for f in &mut m {
+        *f = (1.0 + (*f - 1.0) * drive).max(0.05);
+    }
+    m
 }
 
 /// The friends in a journal's relationships: how many, and the one trusted most.
@@ -183,7 +315,7 @@ pub fn friends_of(rel: &Relationships) -> (usize, Option<Friend>) {
 }
 
 /// The dossier and the needs as a few lines for the situation text (empty lines are left out).
-pub fn describe(d: &Dossier<'_>) -> String {
+pub fn describe(d: &Dossier) -> String {
     let mut out = String::with_capacity(320);
     if let Some(x) = d.gear_deficit {
         let _ = writeln!(
@@ -213,7 +345,7 @@ pub fn describe(d: &Dossier<'_>) -> String {
         }
         None => out.push_str("Friends: no character you trust yet.\n"),
     }
-    match mood(d.recent) {
+    match d.outcomes.mood() {
         Mood::Frustrated => out.push_str("Mood: frustrated, most of your last goals failed.\n"),
         Mood::Confident => out.push_str("Mood: confident, your last goals went well.\n"),
         Mood::Steady => {}
@@ -236,7 +368,7 @@ pub fn describe(d: &Dossier<'_>) -> String {
 }
 
 /// The dossier of the bot of `ctx`, read from its own state and journal only.
-pub fn dossier_of<'a>(ctx: &Ctx<'_>, recent: &'a [(GoalKind, bool)]) -> Dossier<'a> {
+pub fn dossier_of(ctx: &Ctx<'_>, outcomes: Outcomes) -> Dossier {
     let st = &*ctx.state;
     let gear_deficit = (!st.equipment.is_empty()).then(|| {
         let fit = Fit::of(&ctx.persona.archetype);
@@ -255,22 +387,35 @@ pub fn dossier_of<'a>(ctx: &Ctx<'_>, recent: &'a [(GoalKind, bool)]) -> Dossier<
         gear_deficit,
         quests_active: st.quests.active.len(),
         quests_done: st.quests.completed.len(),
-        recent,
+        outcomes,
         friends,
         best_friend,
     }
 }
 
 /// The lines the director appends to its situation text for the bot of `ctx`.
-pub fn text(ctx: &Ctx<'_>, recent: &[(GoalKind, bool)]) -> String {
-    describe(&dossier_of(ctx, recent))
+pub fn text(ctx: &Ctx<'_>, outcomes: Outcomes) -> String {
+    describe(&dossier_of(ctx, outcomes))
+}
+
+/// The needs of the bot of `ctx`, read from its own state and journal only.
+pub fn needs_of(ctx: &Ctx<'_>, outcomes: Outcomes) -> Needs {
+    needs(&dossier_of(ctx, outcomes))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn base<'a>(recent: &'a [(GoalKind, bool)]) -> Dossier<'a> {
+    fn outcomes(list: &[(GoalKind, bool)]) -> Outcomes {
+        let mut o = Outcomes::default();
+        for &(k, ok) in list {
+            o.push(k, ok);
+        }
+        o
+    }
+
+    fn base(list: &[(GoalKind, bool)]) -> Dossier {
         Dossier {
             level: 20,
             hp_pct: 100,
@@ -278,7 +423,7 @@ mod tests {
             gear_deficit: Some(0.0),
             quests_active: 3,
             quests_done: 40,
-            recent,
+            outcomes: outcomes(list),
             friends: 0,
             best_friend: None,
         }
@@ -292,10 +437,9 @@ mod tests {
 
     #[test]
     fn low_health_comes_first_then_the_failure() {
-        let recent = [(GoalKind::Quest, true), (GoalKind::Grind, false)];
         let d = Dossier {
             hp_pct: 20,
-            ..base(&recent)
+            ..base(&[(GoalKind::Quest, true), (GoalKind::Grind, false)])
         };
         assert_eq!(
             needs(&d).as_slice(),
@@ -304,42 +448,11 @@ mod tests {
     }
 
     #[test]
-    fn repeated_failures_make_the_bot_frustrated_and_ask_for_a_break() {
-        let recent = [
-            (GoalKind::Quest, true),
-            (GoalKind::Grind, false),
-            (GoalKind::Quest, false),
-            (GoalKind::Grind, false),
-        ];
-        let d = base(&recent);
-        assert_eq!(mood(&recent), Mood::Frustrated);
-        assert_eq!(
-            needs(&d).as_slice(),
-            &[Need::Break, Need::Rethink, Need::Progress]
-        );
-        assert!(describe(&d).contains("Mood: frustrated"));
-    }
-
-    #[test]
-    fn three_good_goals_in_a_row_are_confidence_and_old_failures_fade() {
-        let recent = [
-            (GoalKind::Grind, false),
-            (GoalKind::Grind, false),
-            (GoalKind::Grind, false),
-            (GoalKind::Quest, true),
-            (GoalKind::Quest, true),
-            (GoalKind::Quest, true),
-        ];
-        assert_eq!(mood(&recent), Mood::Confident);
-        assert_eq!(mood(&recent[..2]), Mood::Steady);
-        assert_eq!(mood(&[]), Mood::Steady);
-    }
-
-    #[test]
     fn a_lost_fight_means_rethinking_before_going_again() {
-        let recent = [(GoalKind::Duel, false)];
-        let n = needs(&base(&recent));
+        let d = base(&[(GoalKind::Duel, false)]);
+        let n = needs(&d);
         assert_eq!(n[0], Need::Rethink);
+        assert_eq!(d.outcomes.failed_kind(), Some(GoalKind::Duel));
     }
 
     #[test]
@@ -381,7 +494,6 @@ mod tests {
 
     #[test]
     fn short_money_is_a_need_and_the_list_is_capped() {
-        let recent = [(GoalKind::Quest, false)];
         let d = Dossier {
             hp_pct: 10,
             money: 0,
@@ -390,7 +502,7 @@ mod tests {
                 trust: 90,
                 shared_parties: 9,
             }),
-            ..base(&recent)
+            ..base(&[(GoalKind::Quest, false)])
         };
         let n = needs(&d);
         assert_eq!(n.len(), MAX_NEEDS);
@@ -410,6 +522,90 @@ mod tests {
         assert!(text.contains("nothing pressing"));
         assert!(!text.contains("Gear:"), "{text}");
         assert!(text.contains("Use only the facts above"));
+    }
+
+    #[test]
+    fn repeated_failures_make_the_bot_frustrated_and_ask_for_a_break() {
+        let d = base(&[
+            (GoalKind::Quest, true),
+            (GoalKind::Grind, false),
+            (GoalKind::Quest, false),
+            (GoalKind::Grind, false),
+        ]);
+        assert_eq!(d.outcomes.mood(), Mood::Frustrated);
+        assert_eq!(
+            needs(&d).as_slice(),
+            &[Need::Break, Need::Rethink, Need::Progress]
+        );
+        assert!(describe(&d).contains("Mood: frustrated"));
+    }
+
+    #[test]
+    fn three_good_goals_in_a_row_are_confidence_and_old_failures_fade() {
+        let o = outcomes(&[
+            (GoalKind::Grind, false),
+            (GoalKind::Grind, false),
+            (GoalKind::Grind, false),
+            (GoalKind::Quest, true),
+            (GoalKind::Quest, true),
+            (GoalKind::Quest, true),
+        ]);
+        assert_eq!(o.mood(), Mood::Confident);
+        assert_eq!(
+            outcomes(&[(GoalKind::Grind, true), (GoalKind::Grind, true)]).mood(),
+            Mood::Steady
+        );
+        assert_eq!(Outcomes::default().mood(), Mood::Steady);
+    }
+
+    #[test]
+    fn resting_and_wandering_do_not_count_and_eight_results_are_kept() {
+        let mut o = Outcomes::default();
+        o.push(GoalKind::Quest, false);
+        for _ in 0..10 {
+            o.push(GoalKind::Rest, true);
+            o.push(GoalKind::Wander, true);
+        }
+        assert_eq!(o.failed_kind(), Some(GoalKind::Quest));
+        for _ in 0..20 {
+            o.push(GoalKind::Grind, true);
+        }
+        assert_eq!(o.failed_kind(), None);
+        assert_eq!(o.mood(), Mood::Confident);
+    }
+
+    #[test]
+    fn the_bias_leans_towards_needs_and_never_blocks_or_unblocks() {
+        let b = bias(&[Need::Break, Need::Gear], Mood::Steady, None, 1.0);
+        assert!(b[GoalKind::Grind.index()] < 1.0);
+        assert!(b[GoalKind::Rest.index()] > 1.0);
+        assert!(b[GoalKind::Gear.index()] > 1.0);
+        assert!(b.iter().all(|&f| f.is_finite() && f > 0.0));
+        // a score of 0 times any factor stays 0
+        assert_eq!(0.0 * b[GoalKind::Gear.index()], 0.0);
+    }
+
+    #[test]
+    fn the_drive_scales_the_bias_and_zero_switches_it_off() {
+        let needs = [Need::Break, Need::Progress, Need::Money];
+        let full = bias(&needs, Mood::Confident, Some(GoalKind::Quest), 1.0);
+        let half = bias(&needs, Mood::Confident, Some(GoalKind::Quest), 0.5);
+        let off = bias(&needs, Mood::Confident, Some(GoalKind::Quest), 0.0);
+        assert!(off.iter().all(|&f| f == 1.0));
+        for g in GoalKind::ALL {
+            let (f, h) = (full[g.index()], half[g.index()]);
+            assert!((h - (1.0 + (f - 1.0) * 0.5)).abs() < 1e-5 || f <= 0.05);
+        }
+        let nan = bias(&needs, Mood::Steady, None, f32::NAN);
+        assert!(nan.iter().all(|&f| f == 1.0));
+    }
+
+    #[test]
+    fn a_failed_goal_is_less_likely_again_and_a_confident_bot_is_bolder() {
+        let b = bias(&[Need::Rethink], Mood::Confident, Some(GoalKind::Duel), 1.0);
+        assert!(b[GoalKind::Duel.index()] < b[GoalKind::Dungeon.index()]);
+        assert!(b[GoalKind::Dungeon.index()] > 1.0);
+        assert_eq!(b[GoalKind::Quest.index()], 1.0);
     }
 
     #[test]
