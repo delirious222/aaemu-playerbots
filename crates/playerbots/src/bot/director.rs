@@ -1510,6 +1510,7 @@ mod tests {
             "director_triggers = true",
             "director_min_gap_secs = 120",
             "director_notes = true",
+            "director_needs = true",
         ] {
             assert!(section.contains(key), "{key} missing in the [llm] section");
         }
