@@ -591,6 +591,7 @@ director_min_gap_secs = 120
 # The answer may carry a short note the bot keeps in its journal (filtered like a chat line); the
 # model sees the last notes again as the bot's own memories.
 director_notes = true
+director_needs = true
 
 [issues]
 # Server issue reports: while they play, the bots notice problems with the SERVER (a quest that
