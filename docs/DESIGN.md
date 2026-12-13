@@ -550,15 +550,19 @@ goals ended.
   three good ones in a row, steady otherwise.
 * **Needs** (`needs`, at most four, most urgent first): recover (under 40 % hit points), take a break
   (frustrated), rethink (the last goal failed), gear (worn gear 35 % or more below the level's
-  tier), progress (below level 50), money (under 2000 copper a level), company (a character with
-  trust 30 or more).
+  tier), progress (below level 50), money (from level 10, under 2000 copper a level), company (a
+  character with trust 30 or more).
 * **Bias** (`bias`): each need and the mood multiply a few goal scores. Recover and break cut the
-  risky goals (grind, quest, dungeon, gank, warzone, duel, siege, event, trade run) to 0.5 and 0.4
-  and raise the calm ones; rethink cuts the goal that failed to 0.6; gear doubles the gear goal;
-  progress raises quest to 1.5 and grind to 1.2; money raises the earning goals to 1.4; company
-  raises the companion and field-party goals to 1.5; a confident bot takes the bold goals 1.2 times
-  as often. The factors are applied after the population director's bias in `Brain::scores_now`,
-  so a blocked goal (score 0) stays blocked and the bias never unblocks anything.
+  risky goals (dungeon, gank, warzone, duel, siege, event, trade run) to 0.5 and 0.4 and raise the
+  calm ones (rest, wander, fish, farm, housing; never the trips); the leveling goals (quest, grind)
+  are only slowed, to 0.6 when recovering and 0.75 on a break, so a bot that keeps failing its
+  quests is not pushed away from them for good. Rethink cuts the goal that failed to 0.6; gear
+  doubles the gear goal; progress raises quest to 1.8 and grind to 1.3; money raises the earning
+  goals that need no long trip (auction, market, farm, fish, work) to 1.4, always below quest;
+  company raises the companion and field-party goals to 1.5; a confident bot takes the bold goals
+  1.2 times as often. The factors are applied after the population director's bias in
+  `Brain::scores_now`, so a blocked goal (score 0) stays blocked and the bias never unblocks
+  anything.
   `needs_drive` (0 to 1, default 1) scales every factor towards 1; 0 is the old scorer.
 * **Cost**: a pick (a goal end, not a tick) reads the bot's state once, the journal once and
   computes the gear deficit; `Outcomes` is three bytes and `size_of::<Bot>()` stays inside its

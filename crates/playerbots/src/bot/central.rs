@@ -41,6 +41,9 @@ const LOW_HP_PCT: u8 = 40;
 const GEAR_DEFICIT: f32 = 0.35;
 /// Copper per level under which the bot counts as short of money.
 const MONEY_PER_LEVEL: i64 = 2_000;
+/// The level from which being short of money is a need: before it the quests pay for everything
+/// and a bot that went looking for gold would not level.
+const MONEY_FROM_LEVEL: u8 = 10;
 /// Trust from which another character counts as a friend.
 const FRIEND_TRUST: i8 = 30;
 
@@ -139,7 +142,7 @@ pub fn needs(d: &Dossier) -> Needs {
     if d.level < LEVEL_CAP {
         add(Need::Progress);
     }
-    if d.money < i64::from(d.level.max(1)) * MONEY_PER_LEVEL {
+    if d.level >= MONEY_FROM_LEVEL && d.money < i64::from(d.level) * MONEY_PER_LEVEL {
         add(Need::Money);
     }
     if d.best_friend.is_some() {
@@ -211,9 +214,7 @@ impl Outcomes {
 
 /// Goals that risk the bot's life or its standing: the ones to avoid when it needs to recover or
 /// is frustrated.
-const RISKY: [GoalKind; 9] = [
-    GoalKind::Grind,
-    GoalKind::Quest,
+const RISKY: [GoalKind; 7] = [
     GoalKind::Dungeon,
     GoalKind::Gank,
     GoalKind::Warzone,
@@ -222,20 +223,23 @@ const RISKY: [GoalKind; 9] = [
     GoalKind::Event,
     GoalKind::TradeRun,
 ];
-/// Goals that are easy and quiet: what a tired or frustrated person does.
-const CALM: [GoalKind; 6] = [
+/// The goals that level a bot up. They are held back far less than the risky ones when the bot is
+/// frustrated: a bot that fails its quests must not be pushed away from them for good (it would
+/// never level), only slowed down.
+const LEVELING: [GoalKind; 2] = [GoalKind::Quest, GoalKind::Grind];
+/// Goals that are easy and quiet: what a tired or frustrated person does. Trips (`Explore`) are
+/// not among them: walking far is the opposite of a break.
+const CALM: [GoalKind; 5] = [
     GoalKind::Rest,
     GoalKind::Wander,
     GoalKind::Fish,
     GoalKind::Farm,
     GoalKind::Housing,
-    GoalKind::Explore,
 ];
-/// Goals that earn money.
-const EARNING: [GoalKind; 6] = [
+/// Goals that earn money without a long trip (`TradeRun` is a risky journey, not a quick earner).
+const EARNING: [GoalKind; 5] = [
     GoalKind::Auction,
     GoalKind::Market,
-    GoalKind::TradeRun,
     GoalKind::Farm,
     GoalKind::Fish,
     GoalKind::Work,
@@ -269,10 +273,12 @@ pub fn bias(
         match need {
             Need::Recover => {
                 scale(&RISKY, 0.5);
+                scale(&LEVELING, 0.6);
                 scale(&[GoalKind::Rest], 1.5);
             }
             Need::Break => {
                 scale(&RISKY, 0.4);
+                scale(&LEVELING, 0.75);
                 scale(&CALM, 1.6);
             }
             Need::Rethink => {
@@ -282,8 +288,8 @@ pub fn bias(
             }
             Need::Gear => scale(&[GoalKind::Gear], 2.0),
             Need::Progress => {
-                scale(&[GoalKind::Quest], 1.5);
-                scale(&[GoalKind::Grind], 1.2);
+                scale(&[GoalKind::Quest], 1.8);
+                scale(&[GoalKind::Grind], 1.3);
             }
             Need::Money => scale(&EARNING, 1.4),
             Need::Company => scale(&[GoalKind::Companion, GoalKind::FieldParty], 1.5),
@@ -583,6 +589,47 @@ mod tests {
         assert!(b.iter().all(|&f| f.is_finite() && f > 0.0));
         // a score of 0 times any factor stays 0
         assert_eq!(0.0 * b[GoalKind::Gear.index()], 0.0);
+    }
+
+    #[test]
+    fn a_bot_below_the_money_level_does_not_go_looking_for_gold() {
+        let d = Dossier {
+            level: MONEY_FROM_LEVEL - 1,
+            money: 0,
+            ..base(&[])
+        };
+        assert_eq!(needs(&d).as_slice(), &[Need::Progress]);
+        let d = Dossier {
+            level: MONEY_FROM_LEVEL,
+            money: 0,
+            ..base(&[])
+        };
+        assert_eq!(needs(&d).as_slice(), &[Need::Progress, Need::Money]);
+    }
+
+    #[test]
+    fn a_frustrated_or_broke_bot_is_never_pushed_away_from_leveling_or_sent_travelling() {
+        let all = [Need::Recover, Need::Break, Need::Rethink, Need::Money];
+        let b = bias(&all, Mood::Frustrated, Some(GoalKind::Quest), 1.0);
+        // leveling keeps a real weight next to the quiet goals
+        assert!(b[GoalKind::Quest.index()] >= 0.75 * 0.6 * 0.6 - 1e-6);
+        let b = bias(&[Need::Break], Mood::Frustrated, None, 1.0);
+        assert!(b[GoalKind::Quest.index()] >= 0.75 - 1e-6);
+        assert!(b[GoalKind::Grind.index()] >= 0.75 - 1e-6);
+        // no travelling goal is raised by a break or by a lack of money
+        for need in [Need::Break, Need::Money] {
+            let b = bias(&[need], Mood::Steady, None, 1.0);
+            for g in [GoalKind::Explore, GoalKind::TradeRun, GoalKind::Delivery] {
+                assert!(b[g.index()] <= 1.0, "{need:?} raises {g:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn leveling_outweighs_earning_for_a_bot_below_the_cap() {
+        let b = bias(&[Need::Progress, Need::Money], Mood::Steady, None, 1.0);
+        let best_earner = EARNING.iter().map(|g| b[g.index()]).fold(0.0, f32::max);
+        assert!(b[GoalKind::Quest.index()] > best_earner);
     }
 
     #[test]
